@@ -1,7 +1,31 @@
 {
   "manifestVersion": 1,
+  "apiMajor": 1,
   "id": "lsp",
   "version": "0.1.0",
-  "apiMajor": 1,
-  "entry": "./plugin.mjs"
+  "runtime": "executable",
+  "entries": {
+    "darwin-arm64": "./bin/zpi-lsp-darwin-arm64",
+    "darwin-x64": "./bin/zpi-lsp-darwin-x64",
+    "linux-arm64": "./bin/zpi-lsp-linux-arm64",
+    "linux-x64": "./bin/zpi-lsp-linux-x64"
+  },
+  "downloads": {
+    "darwin-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-lsp-darwin-arm64",
+      "sha256": "4b9b50fddac27753e68f02ac96f3855e6668fcc15e8f50508876260b361bb7f8"
+    },
+    "darwin-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-lsp-darwin-x64",
+      "sha256": "b21de6e2107e9b99ca434746ad1e8799e5531610a681b0662a7a71883718369d"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-lsp-linux-arm64",
+      "sha256": "93feca6df502281c93e4bd4f6f1848626ba6c803cdc1302da6109653c8623bce"
+    },
+    "linux-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-lsp-linux-x64",
+      "sha256": "fb2c0c5d9ab610d076830bc6145222ee67670a9430788e781d366f21b36e22b0"
+    }
+  }
 }

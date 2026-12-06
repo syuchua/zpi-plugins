@@ -1,6 +1,6 @@
 # `memory` — Cross-Session Memory Plugin for Zpi
 
-Zero-dependency persistent memory plugin for [Zpi](https://github.com/syuchua/zpi) (`>= v0.3.2`).
+Zero-dependency **native Zig** persistent memory plugin for [Zpi](https://github.com/syuchua/zpi) (`>= v0.3.4`, no Node.js required).
 
 ## Features
 

@@ -1,7 +1,31 @@
 {
   "manifestVersion": 1,
+  "apiMajor": 1,
   "id": "memory",
   "version": "0.1.0",
-  "apiMajor": 1,
-  "entry": "./plugin.mjs"
+  "runtime": "executable",
+  "entries": {
+    "darwin-arm64": "./bin/zpi-memory-darwin-arm64",
+    "darwin-x64": "./bin/zpi-memory-darwin-x64",
+    "linux-arm64": "./bin/zpi-memory-linux-arm64",
+    "linux-x64": "./bin/zpi-memory-linux-x64"
+  },
+  "downloads": {
+    "darwin-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-memory-darwin-arm64",
+      "sha256": "0b63965b3a59fdaaea2880ff54362273818ce5c9e24ec5cad5ba66996c92f24c"
+    },
+    "darwin-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-memory-darwin-x64",
+      "sha256": "190e3ed53e2fba7aa2b23c206442110a6475e180eede1331426b33c4f4ed29c4"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-memory-linux-arm64",
+      "sha256": "b596ea71095d30f07f83755b387bce1d8de79993404ba44bed6907eb35e25bb7"
+    },
+    "linux-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.1.0/zpi-memory-linux-x64",
+      "sha256": "137430938a59af71c998c92ffbc724a68f2d68fdad7527738a966426f2be6c14"
+    }
+  }
 }

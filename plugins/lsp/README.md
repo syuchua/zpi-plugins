@@ -1,6 +1,6 @@
 # `lsp` — Language Server Protocol Plugin for Zpi
 
-Zero-dependency LSP bridge for [Zpi](https://github.com/syuchua/zpi) (`>= v0.3.2`).
+Zero-dependency **native Zig** LSP bridge for [Zpi](https://github.com/syuchua/zpi) (`>= v0.3.4`, no Node.js required).
 
 ## Features
 
