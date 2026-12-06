@@ -1,0 +1,7 @@
+{
+  "manifestVersion": 1,
+  "id": "lsp",
+  "version": "0.1.0",
+  "apiMajor": 1,
+  "entry": "./plugin.mjs"
+}

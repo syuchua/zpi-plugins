@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['20', '22', '24']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Check syntax & manifests
+        run: |
+          for f in plugins/*/*.mjs test/*.mjs; do node --check "$f"; done
+          node -e "
+            const fs = require('node:fs');
+            for (const dir of fs.readdirSync('plugins')) {
+              const m = JSON.parse(fs.readFileSync('plugins/' + dir + '/zpi-plugin.json', 'utf8'));
+              if (m.manifestVersion !== 1 || m.apiMajor !== 1 || m.id !== dir) {
+                throw new Error('Invalid manifest for ' + dir);
+              }
+            }
+          "
+      - name: Run plugin test suite
+        run: node --test test/*.test.mjs
