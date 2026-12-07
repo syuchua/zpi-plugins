@@ -8,12 +8,19 @@ import http.server
 import json
 import os
 import platform
+import pty
+import re
+import select
 import shutil
 import socketserver
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
+import time
+import fcntl
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,7 +46,8 @@ def main() -> int:
 
     lsp_bin = ROOT / "zig-out" / "bin" / "zpi-lsp"
     mem_bin = ROOT / "zig-out" / "bin" / "zpi-memory"
-    assert lsp_bin.exists() and mem_bin.exists(), "Run `zig build` first"
+    ren_bin = ROOT / "zig-out" / "bin" / "zpi-render"
+    assert lsp_bin.exists() and mem_bin.exists() and ren_bin.exists(), "Run `zig build` first"
 
     plat = host_platform_key()
     node_bin = shutil.which("node")
@@ -97,12 +105,14 @@ def main() -> int:
             ws = tmp / "ws"
             src_lsp = tmp / "src_lsp"
             src_mem = tmp / "src_mem"
-            for d in (home / ".zpi" / "agent", ws / ".zpi", src_lsp, src_mem):
+            src_ren = tmp / "src_ren"
+            for d in (home / ".zpi" / "agent", ws / ".zpi", src_lsp, src_mem, src_ren):
                 d.mkdir(parents=True, exist_ok=True)
 
             # Stage manifests using `downloads` + SHA-256 (matching production GitHub Release install flow)
             lsp_sha = hashlib.sha256(lsp_bin.read_bytes()).hexdigest()
             mem_sha = hashlib.sha256(mem_bin.read_bytes()).hexdigest()
+            ren_sha = hashlib.sha256(ren_bin.read_bytes()).hexdigest()
             (src_lsp / "zpi-plugin.json").write_text(
                 json.dumps({
                     "manifestVersion": 1,
@@ -124,6 +134,18 @@ def main() -> int:
                     "runtime": "executable",
                     "entries": {plat: f"./bin/zpi-memory-{plat}"},
                     "downloads": {plat: {"url": f"file://{mem_bin}", "sha256": mem_sha}},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            (src_ren / "zpi-plugin.json").write_text(
+                json.dumps({
+                    "manifestVersion": 1,
+                    "apiMajor": 1,
+                    "id": "render",
+                    "version": "0.1.0",
+                    "runtime": "executable",
+                    "entries": {plat: f"./bin/zpi-render-{plat}"},
+                    "downloads": {plat: {"url": f"file://{ren_bin}", "sha256": ren_sha}},
                 }) + "\n",
                 encoding="utf-8",
             )
@@ -158,8 +180,8 @@ def main() -> int:
             env.pop("ZPI_AGENT_DIR", None)
             env.pop("PI_CODING_AGENT_DIR", None)
 
-            # 1. Install both pure-Zig plugins with SHA-256 download verification
-            for name, src in (("lsp", src_lsp), ("memory", src_mem)):
+            # 1. Install all three pure-Zig plugins with SHA-256 download verification
+            for name, src in (("lsp", src_lsp), ("memory", src_mem), ("render", src_ren)):
                 r = subprocess.run([str(zpi_bin), "plugin", "install", str(src)], cwd=ws, env=env, capture_output=True, text=True)
                 assert r.returncode == 0, (name, r.stdout, r.stderr)
                 print(f"[PASS] installed native Zig {name}: {r.stdout.strip()}")
@@ -202,6 +224,73 @@ def main() -> int:
             sys_text = "\n".join(str(m.get("content", "")) for m in requests_log[0]["messages"] if m.get("role") == "system")
             assert '<plugin-context id="memory">' in sys_text and "语义化版本" in sys_text, sys_text
             print("[PASS] pure-Zig memory plugin: remember + CJK BM25 recall + passive context_snippet worked with PATH='' (zero Node.js)!")
+
+            # 2c. Render plugin: interactive TUI PTY renders LaTeX, Mermaid flowchart, and Rust code card via render_block
+            requests_log.clear()
+            rich_reply = (
+                "Math:\n"
+                "$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$\n\n"
+                "Diagram:\n"
+                "```mermaid\n"
+                "flowchart TD\n"
+                "  A[Client] -->|req| B[Server]\n"
+                "```\n\n"
+                "Code:\n"
+                "```rust\n"
+                "pub fn hi() -> u32 {\n"
+                "    42\n"
+                "}\n"
+                "```\n"
+                "render-done\n"
+            )
+            steps[:] = [{"kind": "text", "text": rich_reply}]
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+            pty_env = dict(no_node_env)
+            pty_env["TERM"] = "xterm-256color"
+            pty_env["COLORTERM"] = "truecolor"
+            proc = subprocess.Popen(
+                [str(zpi_bin), "--provider", "mock", "--model", "mock-model", "--no-session"],
+                cwd=ws,
+                env=pty_env,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                close_fds=True,
+            )
+            os.close(slave)
+            buf = bytearray()
+            try:
+                def read_until(needle: bytes, timeout: float = 10.0) -> bytes:
+                    end = time.monotonic() + timeout
+                    while time.monotonic() < end:
+                        if needle in buf:
+                            return bytes(buf)
+                        r, _, _ = select.select([master], [], [], 0.05)
+                        if r:
+                            try:
+                                chunk = os.read(master, 8192)
+                                if not chunk:
+                                    break
+                                buf.extend(chunk)
+                            except OSError:
+                                break
+                    raise AssertionError(f"timed out waiting for {needle!r}; tail={bytes(buf[-1200:])!r}")
+
+                read_until(b"> ")
+                os.write(master, b"show rich blocks\r")
+                screen = read_until(b"render-done")
+                plain = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b"", screen)
+                assert "√(b² - 4ac)".encode() in plain, plain[-2000:]
+                assert "mermaid · flowchart".encode() in plain and b"Client" in plain and b"Server" in plain, plain[-2000:]
+                assert "╭─ rust".encode() in plain and "│ 1 │ pub fn hi() -> u32 {".encode() in plain, plain[-2000:]
+                os.write(master, b"/quit\r")
+                proc.wait(timeout=5)
+            finally:
+                os.close(master)
+                if proc.poll() is None:
+                    proc.kill()
+            print("[PASS] pure-Zig render plugin: live TUI rendered 2D LaTeX, Mermaid flowchart, and Rust code card with PATH='' (zero Node.js)!")
     finally:
         srv.shutdown()
 

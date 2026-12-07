@@ -41,11 +41,28 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(lsp_exe);
 
+    const render_mod = b.createModule(.{
+        .root_source_file = b.path("plugins/render/src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "protocol", .module = protocol_mod },
+        },
+    });
+    const render_exe = b.addExecutable(.{
+        .name = "zpi-render",
+        .root_module = render_mod,
+    });
+    b.installArtifact(render_exe);
+
     const test_step = b.step("test", "Run Zig unit tests for zpi-plugins");
     const proto_tests = b.addTest(.{ .name = "protocol-tests", .root_module = protocol_mod });
     const memory_tests = b.addTest(.{ .name = "memory-tests", .root_module = memory_mod });
     const lsp_tests = b.addTest(.{ .name = "lsp-tests", .root_module = lsp_mod });
+    const render_tests = b.addTest(.{ .name = "render-tests", .root_module = render_mod });
     test_step.dependOn(&b.addRunArtifact(proto_tests).step);
     test_step.dependOn(&b.addRunArtifact(memory_tests).step);
     test_step.dependOn(&b.addRunArtifact(lsp_tests).step);
+    test_step.dependOn(&b.addRunArtifact(render_tests).step);
 }

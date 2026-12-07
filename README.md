@@ -10,13 +10,15 @@ All plugins in this repository are **pure Zig 0.17.0 executable workers** (~460â
 |---|---|---|
 | [`lsp`](plugins/lsp/README.md) | `zpi plugin install syuchua/zpi-plugins/plugins/lsp` | Native Zig Language Server Protocol bridge (`zls`, `typescript-language-server`, `pyright`/`basedpyright`/`ruff`, `gopls`, `rust-analyzer`, `clangd`): `zpi_lsp__diagnostics`, `definition`, `references`, `hover`, `symbols` + automatic post-`edit`/`write` diagnostics via `tool_result` â†’ `appendNote`. |
 | [`memory`](plugins/memory/README.md) | `zpi plugin install syuchua/zpi-plugins/plugins/memory` | Native Zig persistent cross-session memory (`project` + `global` scopes) with bilingual English/CJK BM25 search (`zpi_memory__remember`, `recall`, `forget`, `/plugin:memory:*` commands) + automatic passive injection at startup/compaction via `context_snippet`. |
+| [`render`](plugins/render/README.md) | `zpi plugin install syuchua/zpi-plugins/plugins/render` | Native Zig rich terminal block renderer (`render_block` hook, lazy-loaded): 2D Unicode LaTeX math (`$$...$$`, ```` ```latex ````), Mermaid diagrams (`flowchart`/`graph`, `sequenceDiagram`, `stateDiagram`, `pie`), and 30+ language syntax-highlighted code cards. |
 
 ## Quick Start
 
 ```sh
-# Install both official native Zig plugins (downloads & SHA-256 verifies your platform binary automatically)
+# Install official native Zig plugins (downloads & SHA-256 verifies your platform binary automatically)
 zpi plugin install syuchua/zpi-plugins/plugins/lsp
 zpi plugin install syuchua/zpi-plugins/plugins/memory
+zpi plugin install syuchua/zpi-plugins/plugins/render
 
 # Verify installed plugins
 zpi plugin list

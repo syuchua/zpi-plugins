@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 1,
+  "apiMajor": 1,
+  "id": "render",
+  "version": "0.1.0",
+  "runtime": "executable",
+  "entries": {
+    "darwin-arm64": "./bin/zpi-render-darwin-arm64",
+    "darwin-x64": "./bin/zpi-render-darwin-x64",
+    "linux-arm64": "./bin/zpi-render-linux-arm64",
+    "linux-x64": "./bin/zpi-render-linux-x64"
+  },
+  "downloads": {
+    "darwin-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.2.0/zpi-render-darwin-arm64",
+      "sha256": "1745e503aea4fffda5a4f68aa8952aaab414af0aba5a6c1ff21efa54cef0af09"
+    },
+    "darwin-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.2.0/zpi-render-darwin-x64",
+      "sha256": "25e6e475d73b08bb3bef14d4440baf91f3e84c2eee7d3864fa53e7e85291e86f"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.2.0/zpi-render-linux-arm64",
+      "sha256": "bcd9ce1d03da55ae6524f6a1f3f6e96b60c98c5f7972091f21f98d241902ccdb"
+    },
+    "linux-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.2.0/zpi-render-linux-x64",
+      "sha256": "bf55bd670f7fadb8a4f1f1801cb7d64b76d2fd8f352768a2329ddcc1835d9267"
+    }
+  }
+}
