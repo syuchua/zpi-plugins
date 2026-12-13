@@ -38,7 +38,7 @@ jobs:
           python3 - <<'PY'
           import json
           from pathlib import Path
-          for name in ("lsp", "memory", "render"):
+          for name in ("lsp", "memory", "render", "browser"):
               m = json.loads((Path("plugins") / name / "zpi-plugin.json").read_text())
               assert m["manifestVersion"] == 1 and m["apiMajor"] == 1 and m["id"] == name
               assert m["runtime"] == "executable"

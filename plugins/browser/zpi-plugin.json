@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 1,
+  "apiMajor": 1,
+  "id": "browser",
+  "version": "0.1.0",
+  "runtime": "executable",
+  "entries": {
+    "darwin-arm64": "./bin/zpi-browser-darwin-arm64",
+    "darwin-x64": "./bin/zpi-browser-darwin-x64",
+    "linux-arm64": "./bin/zpi-browser-linux-arm64",
+    "linux-x64": "./bin/zpi-browser-linux-x64"
+  },
+  "downloads": {
+    "darwin-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.3.0/zpi-browser-darwin-arm64",
+      "sha256": "35929a833e6bd0df22da0412f42d9b422796651ee0509d8c918799fb553bd6a8"
+    },
+    "darwin-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.3.0/zpi-browser-darwin-x64",
+      "sha256": "d42845c36c1e607db2cb8e653571050335ed171f3b72f04d07b04ee94445e15c"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.3.0/zpi-browser-linux-arm64",
+      "sha256": "49a91d022af8d4837df196ddd4b36c9af3d82ea378c8ca8a8946c521524aa825"
+    },
+    "linux-x64": {
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.3.0/zpi-browser-linux-x64",
+      "sha256": "b81c9a063767718e73de664390ea0098dd3aa3f11e2dc0e66cfb6f63b94342a0"
+    }
+  }
+}
