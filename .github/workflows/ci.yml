@@ -38,10 +38,12 @@ jobs:
           python3 - <<'PY'
           import json
           from pathlib import Path
-          for name in ("lsp", "memory", "render", "browser"):
+          for name in ("lsp", "memory", "render", "browser", "web"):
               m = json.loads((Path("plugins") / name / "zpi-plugin.json").read_text())
               assert m["manifestVersion"] == 1 and m["apiMajor"] == 1 and m["id"] == name
               assert m["runtime"] == "executable"
+              if name == "web":
+                  assert m.get("kind") == "app"
               assert set(m["entries"].keys()) == {"darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"}
               assert set(m["downloads"].keys()) == {"darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"}
           print("Manifests OK")
