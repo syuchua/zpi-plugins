@@ -117,12 +117,13 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // ATX Heading (# .. ####)
-    const heading = /^(#{1,4})\s+(.+?)\s*#*$/.exec(line);
+    // ATX Heading (# .. ######), including partial streaming prefix like "### "
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
-      const h = document.createElement('h' + Math.min(heading[1].length + 1, 5));
+      const h = document.createElement('h' + Math.min(heading[1].length + 1, 6));
       h.className = 'md-h';
-      appendInline(h, heading[2]);
+      const title = heading[2].replace(/\s+#+$/, '');
+      if (title) appendInline(h, title);
       frag.append(h);
       i++;
       continue;
@@ -184,18 +185,18 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Unordered or ordered list
-    const ulMatch = /^\s*[-*+]\s+(.+)$/.exec(line);
-    const olMatch = /^\s*\d+\.\s+(.+)$/.exec(line);
+    // Unordered or ordered list (handles partial streaming prefixes like "- " or "1. ")
+    const ulMatch = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const olMatch = /^\s*\d+\.\s+(.*)$/.exec(line);
     if (ulMatch || olMatch) {
       const ordered = !!olMatch;
       const list = document.createElement(ordered ? 'ol' : 'ul');
-      const itemRe = ordered ? /^\s*\d+\.\s+(.+)$/ : /^\s*[-*+]\s+(.+)$/;
+      const itemRe = ordered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
       while (i < lines.length) {
         const m = itemRe.exec(lines[i]);
         if (!m) break;
         const li = document.createElement('li');
-        appendInline(li, m[1]);
+        if (m[1]) appendInline(li, m[1]);
         list.append(li);
         i++;
       }
@@ -203,18 +204,22 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Paragraph (collect consecutive plain lines)
+    // Paragraph (collect consecutive plain lines; guaranteed to consume >= 1 line)
     const para = [];
     while (
       i < lines.length &&
       lines[i].trim() &&
       !/^\s*(`{3,}|~{3,})/.test(lines[i]) &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
+      !/^#{1,6}\s+/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) &&
       !/^\s*(?:[-*+]|\d+\.)\s+/.test(lines[i]) &&
       !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i]) &&
       !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
     ) {
+      para.push(lines[i]);
+      i++;
+    }
+    if (para.length === 0) {
       para.push(lines[i]);
       i++;
     }

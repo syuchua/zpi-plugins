@@ -113,10 +113,11 @@ function makeToolCard(name, rawArgs, initialState = 'running') {
   }
   card.append(summary, body);
   messages.append(card);
-  const startedAt = performance.now();
+  let startedAt = performance.now();
 
   return {
     el: card,
+    resetTimer() { startedAt = performance.now(); },
     finish(failed, resultText) {
       card.classList.remove('state-running');
       card.classList.add(failed ? 'state-fail' : 'state-ok');
@@ -517,7 +518,11 @@ resizer.addEventListener('pointerup', () => {
   document.body.classList.remove('resizing');
 });
 
-function approval(event) {
+function approval(event, runningTools) {
+  // On narrow viewports where the Files panel overlays the viewport, close it so approval cards are never occluded.
+  if (matchMedia('(max-width: 860px)').matches && !el('panel').hidden) {
+    el('closePanel').click();
+  }
   const card = node('section', '', 'approval-card');
   const head = node('div', '', 'approval-head');
   head.append(node('strong', event.capability), node('span', event.source, 'chip'));
@@ -528,6 +533,7 @@ function approval(event) {
     const button = node('button', label, 'decision-' + decision);
     button.onclick = async () => {
       for (const option of card.querySelectorAll('button')) option.disabled = true;
+      for (const t of runningTools.values()) t.resetTimer();
       try { await api('approval', { requestId: event.requestId, decision }); card.remove(); }
       catch (error) {
         status.textContent = error.message;
@@ -601,7 +607,7 @@ el('compose').onsubmit = async event => {
         const card = tools.get(item.id);
         if (card) card.finish(item.failed, item.text);
       } else if (item.type === 'approval_request') {
-        approval(item);
+        approval(item, tools);
       } else if (item.type === 'error') {
         throw new Error(item.text);
       } else if (item.type === 'done') {

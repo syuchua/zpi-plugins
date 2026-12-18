@@ -144,6 +144,22 @@ try {
   assert.ok(readFileSync(join(extDir, 'index.html'), 'utf8').includes('zpi web --workspace'));
   assert.ok(existsSync(join(extDir, 'core.mjs')));
 
+  // 1b. Fuzz-test markdown.mjs across every streaming prefix (e.g. "- ", "### ", "1. ", "> ", "```").
+  {
+    const mkNode = (tag) => ({ tag, children: [], textContent: '', className: '', append(...a) { this.children.push(...a); } });
+    globalThis.document = {
+      createDocumentFragment: () => mkNode('#frag'),
+      createElement: (tag) => mkNode(tag),
+      createTextNode: (t) => ({ text: t }),
+    };
+    const { renderMarkdown } = await import('../plugins/web/src/assets/markdown.mjs');
+    const sample = '# H1\n## H2\n###### H6\n- item 1\n- \n1. num\n1. \n> quote\n> \n| A | B |\n| --- | --- |\n| 1 | `x` |\n```zig\nconst a = 1;\n```\n**bold** [ok](https://example.com) [bad](javascript:alert(1))';
+    for (let len = 1; len <= sample.length; len++) {
+      renderMarkdown(sample.slice(0, len));
+    }
+    delete globalThis.document;
+  }
+
   // 2. Setup temporary Git workspace with symlinks and Unicode path.
   const git = (...args) => execFileSync('git', args, { cwd: workspace, env: baseEnv });
   git('init', '-q');
