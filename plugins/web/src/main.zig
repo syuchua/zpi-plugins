@@ -11,12 +11,13 @@ const help_text =
     \\zpi-web - Pure-Zig browser workspace bridge for Zpi
     \\
     \\Usage:
-    \\  zpi web [--workspace DIR] [--edit] [--binary PATH] [--provider ID] [--model ID] [--endpoint URL]
+    \\  zpi web [--workspace DIR] [--edit] [--open] [--binary PATH] [--provider ID] [--model ID] [--endpoint URL]
     \\  zpi web --export-extension DIR [--wasm PATH]
     \\
     \\Options:
     \\  --workspace DIR          Trusted local workspace directory (default: .)
     \\  --edit                   Enable manual file creation and saves in the browser panel
+    \\  --open                   Open the workspace URL in your default browser (auto-pairs via fragment)
     \\  --binary PATH            Path to zpi binary (auto-filled when launched via `zpi web`)
     \\  --provider ID            Override native provider ID
     \\  --model ID               Override native model ID
@@ -47,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
     var workspace_raw: []const u8 = ".";
     var binary: []const u8 = "zpi";
     var edit = false;
+    var auto_open = false;
     var export_ext_dir: ?[]const u8 = null;
     var wasm_src: ?[]const u8 = null;
     var extra_args: std.ArrayList([]const u8) = .empty;
@@ -59,6 +61,8 @@ pub fn main(init: std.process.Init) !void {
             return;
         } else if (std.mem.eql(u8, arg, "--edit")) {
             edit = true;
+        } else if (std.mem.eql(u8, arg, "--open")) {
+            auto_open = true;
         } else if (std.mem.eql(u8, arg, "--no-proxy")) {
             try extra_args.append(arena, "--no-proxy");
         } else if (try takeOption(args, &i, "--workspace")) |v| {
@@ -146,7 +150,24 @@ pub fn main(init: std.process.Init) !void {
     );
     try std.Io.File.stdout().writeStreamingAll(io, banner);
 
+    if (auto_open) {
+        const open_url = try arena.print("{s}/#pair={s}", .{ srv.origin, srv.token });
+        openBrowser(io, open_url, init.environ_map);
+    }
+
     srv.serve();
+}
+
+fn openBrowser(io: std.Io, url: []const u8, env: *const std.process.Environ.Map) void {
+    const cmd: []const u8 = if (@import("builtin").target.os.tag == .macos) "open" else "xdg-open";
+    var child = std.process.spawn(io, .{
+        .argv = &.{ cmd, url },
+        .environ_map = env,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return;
+    _ = child.wait(io) catch {};
 }
 
 fn exportExtension(io: std.Io, a: std.mem.Allocator, dest_dir: []const u8, wasm_src: ?[]const u8) !void {

@@ -43,6 +43,7 @@ pub const TurnChannel = struct {
     bytes: usize = 0,
     failure: ?[]u8 = null,
     usage_json: ?[]u8 = null,
+    elapsed_ms: ?u64 = null,
 
     pub fn deinit(self: *TurnChannel, a: std.mem.Allocator) void {
         for (self.events.items) |ev| a.free(ev);
@@ -546,11 +547,21 @@ pub const RpcClient = struct {
         if (std.mem.eql(u8, ev_type, "provider_event")) {
             const ev = obj.get("event") orelse return false;
             if (ev != .object) return false;
-            const td = ev.object.get("text_delta") orelse return false;
-            if (td != .string) return false;
-            const text_json = std.json.Stringify.valueAlloc(a, td.string, .{}) catch return false;
-            const out = std.fmt.allocPrint(a, "{{\"type\":\"delta\",\"text\":{s}}}", .{text_json}) catch return false;
-            return self.queueTurnEventLocked(turn, out);
+            if (ev.object.get("text_delta")) |td| {
+                if (td == .string) {
+                    const text_json = std.json.Stringify.valueAlloc(a, td.string, .{}) catch return false;
+                    const out = std.fmt.allocPrint(a, "{{\"type\":\"delta\",\"text\":{s}}}", .{text_json}) catch return false;
+                    return self.queueTurnEventLocked(turn, out);
+                }
+            }
+            if (ev.object.get("thinking_delta")) |th| {
+                if (th == .string) {
+                    const text_json = std.json.Stringify.valueAlloc(a, th.string, .{}) catch return false;
+                    const out = std.fmt.allocPrint(a, "{{\"type\":\"thinking\",\"text\":{s}}}", .{text_json}) catch return false;
+                    return self.queueTurnEventLocked(turn, out);
+                }
+            }
+            return false;
         }
         if (std.mem.eql(u8, ev_type, "tool_execution_start")) {
             const id_s = if (obj.get("id")) |v| (if (v == .string) v.string else "") else "";
@@ -606,6 +617,9 @@ pub const RpcClient = struct {
                 if (turn.usage_json) |old| self.gpa.free(old);
                 turn.usage_json = std.json.Stringify.valueAlloc(self.gpa, u, .{}) catch null;
             }
+            if (obj.get("elapsedMs")) |em| {
+                if (em == .integer and em.integer >= 0) turn.elapsed_ms = @intCast(em.integer);
+            }
             return false;
         }
         if (std.mem.eql(u8, ev_type, "agent_settled")) {
@@ -615,10 +629,12 @@ pub const RpcClient = struct {
                 const reason = turn.failure orelse "Stopped.";
                 const reason_j = std.json.Stringify.valueAlloc(a, reason, .{}) catch break :blk null;
                 break :blk std.fmt.allocPrint(self.gpa, "{{\"type\":\"error\",\"text\":{s}}}", .{reason_j}) catch null;
-            } else if (turn.usage_json) |uj|
-                std.fmt.allocPrint(self.gpa, "{{\"type\":\"done\",\"usage\":{s}}}", .{uj}) catch null
-            else
-                self.gpa.dupe(u8, "{\"type\":\"done\"}") catch null;
+            } else if (turn.usage_json) |uj| blk: {
+                if (turn.elapsed_ms) |ms| {
+                    break :blk std.fmt.allocPrint(self.gpa, "{{\"type\":\"done\",\"usage\":{s},\"elapsedMs\":{d}}}", .{ uj, ms }) catch null;
+                }
+                break :blk std.fmt.allocPrint(self.gpa, "{{\"type\":\"done\",\"usage\":{s}}}", .{uj}) catch null;
+            } else self.gpa.dupe(u8, "{\"type\":\"done\"}") catch null;
 
             if (final_line) |fl| {
                 turn.events.append(self.gpa, fl) catch self.gpa.free(fl);

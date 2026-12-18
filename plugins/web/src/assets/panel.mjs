@@ -1,9 +1,11 @@
 const el = id => document.getElementById(id);
 const parent = path => path.split('/').slice(0, -1).join('/');
-function row(label, title, open) {
+
+function row(label, title, open, badgeClass = '') {
   const button = document.createElement('button');
   const badge = document.createElement('code');
   badge.textContent = label;
+  if (badgeClass) badge.className = badgeClass;
   button.append(badge, title);
   button.onclick = open;
   return button;
@@ -46,17 +48,58 @@ function renderDiff(patch) {
 export function createPanel(api, state) {
   const editor = el('editor');
   const panel = el('panel');
+  const resizer = el('resizer');
   const notice = el('notice');
   const entries = el('entries');
+  const filterWrap = el('panelFilterWrap');
+  const entryFilter = el('entryFilter');
+  const openFileBtn = el('openFile');
+
   let view = 'list', path = '', baseline = '', version, crlf, generation = 0, saving = false;
+  let cachedList = [];
+  let cachedMore = false;
+
   const dirty = () => view === 'read' && (version === null || editor.value !== baseline);
   const refresh = () => show(view, path);
-  const toggle = hidden => { panel.hidden = hidden; el('desk').classList.toggle('single', hidden); };
+  const toggle = hidden => {
+    panel.hidden = hidden;
+    if (resizer) resizer.hidden = hidden;
+    el('desk').classList.toggle('single', hidden);
+    el('files').ariaPressed = String(!hidden);
+  };
   const update = () => {
     el('save').disabled = !dirty() || saving;
     el('path').textContent = (path || (view === 'changes' ? 'Working tree · HEAD' : state.root)) + (dirty() ? ' *' : '');
     el('path').title = path;
   };
+
+  function renderEntries() {
+    entries.replaceChildren();
+    const q = (entryFilter?.value || '').trim().toLowerCase();
+    if (view === 'list' && path && !q) {
+      entries.append(row('↑', '..', () => show('list', parent(path))));
+    }
+    let shown = 0;
+    for (const item of cachedList) {
+      const name = view === 'changes' ? item.path : item.name;
+      if (q && !name.toLowerCase().includes(q)) continue;
+      shown++;
+      if (view === 'changes') {
+        const cls = item.status.includes('D') ? 'st-del' : (item.status === '??' || item.status.includes('A')) ? 'st-add' : 'st-mod';
+        entries.append(row(item.status, item.path, () => show('diff', item.path), cls));
+      } else {
+        const full = path ? path + '/' + item.name : item.name;
+        entries.append(row(item.folder ? '▸' : '·', item.name, () => show(item.folder ? 'list' : 'read', full)));
+      }
+    }
+    if (!shown) {
+      notice.textContent = q ? 'No matching entries.' : (view === 'changes' ? 'No visible changes.' : 'No visible files.');
+    } else if (cachedMore && !q) {
+      notice.textContent = 'Showing the first 500 entries.';
+    } else {
+      notice.textContent = '';
+    }
+  }
 
   async function show(next, target, create = false) {
     if (saving || (dirty() && !confirm('Discard unsaved changes?'))) return;
@@ -69,12 +112,19 @@ export function createPanel(api, state) {
       path = target;
       entries.replaceChildren();
       notice.textContent = '';
+      const isList = view === 'list' || view === 'changes';
       editor.hidden = view !== 'read';
       el('diff').hidden = view !== 'diff';
-      entries.hidden = !editor.hidden || !el('diff').hidden;
+      entries.hidden = !isList;
+      if (filterWrap) filterWrap.hidden = !isList;
+      if (entryFilter && isList) {
+        entryFilter.value = '';
+        entryFilter.placeholder = view === 'changes' ? 'Filter changes…' : 'Filter files…';
+      }
       el('browse').ariaPressed = String(view === 'list' || view === 'read');
       el('changes').ariaPressed = String(view === 'diff' || view === 'changes');
       el('add').hidden = view !== 'list' || !state.edit;
+      if (openFileBtn) openFileBtn.hidden = view !== 'diff';
       el('reference').hidden = editor.hidden || create;
       el('save').hidden = editor.hidden || !state.edit;
       el('back').disabled = !path;
@@ -86,22 +136,18 @@ export function createPanel(api, state) {
         el('save').hidden = editor.readOnly;
         editor.value = data.text;
         baseline = editor.value;
-        notice.textContent = mixed ? 'Mixed line endings · read-only' : state.edit ? '' : 'Read-only · start with --edit to save';
+        const lineCount = data.text ? data.text.split('\n').length : 0;
+        const sizeNote = `${lineCount} lines`;
+        notice.textContent = mixed
+          ? `${sizeNote} · Mixed line endings (read-only)`
+          : state.edit ? sizeNote : `${sizeNote} · Read-only (start with --edit to save)`;
         if (create) editor.focus();
       } else if (view === 'diff') {
         renderDiff(data.patch || 'No net changes against HEAD.');
       } else {
-        if (view === 'list' && path) entries.append(row('↑', '..', () => show('list', parent(path))));
-        for (const item of data.entries) {
-          if (view === 'changes') {
-            entries.append(row(item.status, item.path, () => show('diff', item.path)));
-          } else {
-            const full = path ? path + '/' + item.name : item.name;
-            entries.append(row(item.folder ? '▸' : '·', item.name, () => show(item.folder ? 'list' : 'read', full)));
-          }
-        }
-        if (!data.entries.length) notice.textContent = view === 'changes' ? 'No visible changes.' : 'No visible files.';
-        if (data.more) notice.textContent = 'Showing the first 500 entries.';
+        cachedList = data.entries || [];
+        cachedMore = !!data.more;
+        renderEntries();
       }
       update();
       for (const area of [entries, editor, el('diff')]) area.scrollTop = area.scrollLeft = 0;
@@ -127,19 +173,30 @@ export function createPanel(api, state) {
     finally { saving = false; update(); }
   }
 
+  if (entryFilter) entryFilter.oninput = renderEntries;
   editor.oninput = () => { ++generation; notice.textContent = ''; update(); };
   editor.onkeydown = event => {
-    if ((event.ctrlKey || event.metaKey) && event.key === 's') { event.preventDefault(); void save(); }
+    if ((event.ctrlKey || event.metaKey) && event.key === 's') {
+      event.preventDefault();
+      void save();
+    } else if (event.key === 'Tab' && !editor.readOnly) {
+      event.preventDefault();
+      const start = editor.selectionStart;
+      const end = editor.selectionEnd;
+      editor.setRangeText('  ', start, end, 'end');
+      editor.dispatchEvent(new Event('input'));
+    }
   };
   window.addEventListener('beforeunload', event => {
     if (dirty()) { event.preventDefault(); event.returnValue = true; }
   });
   el('files').onclick = () => toggle(!panel.hidden);
   el('closePanel').onclick = () => toggle(true);
-  el('browse').onclick = () => show('list', parent(path));
+  el('browse').onclick = () => show('list', view === 'diff' ? parent(path) : parent(path));
   el('changes').onclick = () => show('changes', '');
   el('refresh').onclick = refresh;
   el('back').onclick = () => view === 'diff' ? show('changes', '') : show('list', parent(path));
+  if (openFileBtn) openFileBtn.onclick = () => { if (path) void show('read', path); };
   el('save').onclick = save;
   el('add').onclick = () => {
     const name = window.prompt('File name');

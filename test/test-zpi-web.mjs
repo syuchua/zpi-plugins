@@ -159,6 +159,7 @@ try {
   bridge = await startZigBridge({ edit: false });
   const html = await (await fetch(bridge.origin)).text();
   assert.ok(html.includes('workspace.mjs') && !html.includes(bridge.token));
+  assert.equal((await fetch(bridge.origin + '/markdown.mjs')).status, 200);
   assert.equal((await fetch(bridge.origin + '/bridge.mjs')).status, 403);
   assert.equal((await post('state', {}, { Origin: 'https://example.invalid' })).status, 403);
   assert.equal((await post('state', {}, { Authorization: 'Bearer wrong' })).status, 403);
@@ -166,6 +167,16 @@ try {
   const state = await api('state');
   assert.equal(state.security, 'secure');
   assert.equal(state.edit, false);
+  assert.equal(state.planMode, false);
+  assert.ok(state.stats && typeof state.stats.contextWindow === 'number');
+  const stats = await api('stats');
+  assert.equal(typeof stats.totalMessages, 'number');
+  assert.equal((await api('plan', { enabled: true })).planMode, true);
+  assert.equal((await api('plan', { enabled: false })).planMode, false);
+  await api('plan', { enabled: 'bad' }, 400);
+  const comp = await api('compact', {});
+  assert.equal(typeof comp.compacted, 'boolean');
+  assert.ok(comp.snapshot && comp.snapshot.root);
   assert.ok(Array.isArray(await api('models')));
   assert.equal((await api('thinking', { level: 'low' })).thinking, 'low');
   await api('thinking', { level: 'unknown' }, 400);

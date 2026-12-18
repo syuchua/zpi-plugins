@@ -7,12 +7,14 @@ const rpc_mod = @import("rpc.zig");
 
 const max_header_bytes: usize = 32 * 1024;
 const max_body_bytes: usize = 1024 * 1024;
+const max_turn_body_bytes: usize = 8 * 1024 * 1024;
 const max_prompt_json_bytes: usize = 256 * 1024;
 const max_message_chars: usize = 65536;
 const turn_timeout_ms: u64 = 15 * 60 * 1000;
 
 const workspace_html = @embedFile("assets/workspace.html");
 const workspace_mjs = @embedFile("assets/workspace.mjs");
+const markdown_mjs = @embedFile("assets/markdown.mjs");
 const panel_mjs = @embedFile("assets/panel.mjs");
 const workspace_css = @embedFile("assets/workspace.css");
 const style_css = @embedFile("assets/style.css");
@@ -38,6 +40,7 @@ const Asset = struct {
 const workspace_assets = [_]Asset{
     .{ .url = "/", .content_type = "text/html; charset=utf-8", .body = workspace_html },
     .{ .url = "/workspace.mjs", .content_type = "text/javascript; charset=utf-8", .body = workspace_mjs },
+    .{ .url = "/markdown.mjs", .content_type = "text/javascript; charset=utf-8", .body = markdown_mjs },
     .{ .url = "/panel.mjs", .content_type = "text/javascript; charset=utf-8", .body = panel_mjs },
     .{ .url = "/workspace.css", .content_type = "text/css; charset=utf-8", .body = workspace_css },
     .{ .url = "/style.css", .content_type = "text/css; charset=utf-8", .body = style_css },
@@ -46,7 +49,7 @@ const workspace_assets = [_]Asset{
 const security_headers =
     "Cache-Control: no-store\r\n" ++
     "X-Content-Type-Options: nosniff\r\n" ++
-    "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n" ++
+    "Content-Security-Policy: default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n" ++
     "Cross-Origin-Resource-Policy: same-origin\r\n" ++
     "Referrer-Policy: no-referrer\r\n" ++
     "Connection: close\r\n";
@@ -585,21 +588,120 @@ pub const BridgeServer = struct {
             self.sendSnapshot(a, stream);
             return;
         }
+        if (std.mem.eql(u8, path, "/api/plan")) {
+            const enabled_val = body.get("enabled") orelse {
+                sendJsonError(a, self.io, stream, 400, "Invalid request.");
+                return;
+            };
+            if (enabled_val != .bool) {
+                sendJsonError(a, self.io, stream, 400, "Invalid request.");
+                return;
+            }
+            const params = if (enabled_val.bool) "\"enabled\":true" else "\"enabled\":false";
+            const prep = self.rpc.request("set_plan_mode", params) catch {
+                sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
+                return;
+            };
+            defer prep.deinit(self.gpa);
+            if (prep == .err) {
+                sendRpcError(a, self.io, stream, prep.err);
+                return;
+            }
+            self.sendSnapshot(a, stream);
+            return;
+        }
+        if (std.mem.eql(u8, path, "/api/compact")) {
+            const focus = getString(body, "focus");
+            const params: ?[]const u8 = if (focus) |f| blk: {
+                const fj = std.json.Stringify.valueAlloc(a, f, .{}) catch return;
+                break :blk a.print("\"focus\":{s}", .{fj}) catch return;
+            } else null;
+            const crep = self.rpc.request("compact", params) catch {
+                sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
+                return;
+            };
+            defer crep.deinit(self.gpa);
+            if (crep == .err) {
+                sendRpcError(a, self.io, stream, crep.err);
+                return;
+            }
+            const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, crep.ok, .{}) catch null;
+            const compacted = if (parsed != null and parsed.? == .object) blk: {
+                const cv = parsed.?.object.get("compacted") orelse break :blk false;
+                break :blk cv == .bool and cv.bool;
+            } else false;
+            const snap_val = self.buildSnapshotValue(a, stream) orelse return;
+            var out_obj = std.json.ObjectMap.empty;
+            try_put(&out_obj, a, "compacted", .{ .bool = compacted });
+            try_put(&out_obj, a, "snapshot", snap_val);
+            const json = std.json.Stringify.valueAlloc(a, std.json.Value{ .object = out_obj }, .{}) catch {
+                sendJsonError(a, self.io, stream, 500, "Workspace operation failed.");
+                return;
+            };
+            sendResponse(a, self.io, stream, 200, "application/json", json);
+            return;
+        }
+        if (std.mem.eql(u8, path, "/api/stats")) {
+            const srep = self.rpc.request("get_stats", null) catch {
+                sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
+                return;
+            };
+            defer srep.deinit(self.gpa);
+            switch (srep) {
+                .err => |e| sendRpcError(a, self.io, stream, e),
+                .ok => |data_json| sendResponse(a, self.io, stream, 200, "application/json", data_json),
+            }
+            return;
+        }
 
         sendJsonError(a, self.io, stream, 404, "Unknown operation.");
     }
 
     fn handleTurn(self: *BridgeServer, a: std.mem.Allocator, stream: std.Io.net.Stream, body: std.json.ObjectMap) void {
-        const text = getString(body, "text") orelse {
-            sendJsonError(a, self.io, stream, 400, "Enter a message up to 256 KiB.");
-            return;
-        };
+        const text = getString(body, "text") orelse "";
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
-        if (trimmed.len == 0) {
+
+        // Optional base64 image attachments: [{ mimeType, data }], max 4.
+        var images_json: ?[]const u8 = null;
+        if (body.get("images")) |imgs_val| {
+            if (imgs_val != .array or imgs_val.array.items.len > 4) {
+                sendJsonError(a, self.io, stream, 400, "Attach up to 4 valid images.");
+                return;
+            }
+            if (imgs_val.array.items.len > 0) {
+                var clean_imgs = std.json.Array.init(a);
+                for (imgs_val.array.items) |entry| {
+                    if (entry != .object) {
+                        sendJsonError(a, self.io, stream, 400, "Invalid image attachment.");
+                        return;
+                    }
+                    const mime = getString(entry.object, "mimeType") orelse {
+                        sendJsonError(a, self.io, stream, 400, "Invalid image attachment.");
+                        return;
+                    };
+                    const data = getString(entry.object, "data") orelse {
+                        sendJsonError(a, self.io, stream, 400, "Invalid image attachment.");
+                        return;
+                    };
+                    if (!std.mem.startsWith(u8, mime, "image/") or data.len == 0) {
+                        sendJsonError(a, self.io, stream, 400, "Invalid image attachment.");
+                        return;
+                    }
+                    var item_obj = std.json.ObjectMap.empty;
+                    try_put(&item_obj, a, "mimeType", .{ .string = mime });
+                    try_put(&item_obj, a, "data", .{ .string = data });
+                    clean_imgs.append(.{ .object = item_obj }) catch return;
+                }
+                images_json = std.json.Stringify.valueAlloc(a, std.json.Value{ .array = clean_imgs }, .{}) catch return;
+            }
+        }
+
+        if (trimmed.len == 0 and images_json == null) {
             sendJsonError(a, self.io, stream, 400, "Enter a message up to 256 KiB.");
             return;
         }
-        const text_json = std.json.Stringify.valueAlloc(a, text, .{}) catch {
+        const effective_text = if (trimmed.len > 0) text else "Describe the attached image(s).";
+        const text_json = std.json.Stringify.valueAlloc(a, effective_text, .{}) catch {
             sendJsonError(a, self.io, stream, 500, "Workspace operation failed.");
             return;
         };
@@ -628,7 +730,10 @@ pub const BridgeServer = struct {
         }
 
         // Start RPC prompt.
-        const params = a.print("\"message\":{s}", .{text_json}) catch return;
+        const params = if (images_json) |ij|
+            a.print("\"message\":{s},\"images\":{s}", .{ text_json, ij }) catch return
+        else
+            a.print("\"message\":{s}", .{text_json}) catch return;
         const prompt_reply = self.rpc.request("prompt", params) catch {
             _ = writeChunk(a, self.io, stream, "{\"type\":\"error\",\"text\":\"Prompt failed.\"}\n");
             _ = writeAllStream(self.io, stream, "0\r\n\r\n");
@@ -686,39 +791,47 @@ pub const BridgeServer = struct {
         }
     }
 
-    fn sendSnapshot(self: *BridgeServer, a: std.mem.Allocator, stream: std.Io.net.Stream) void {
+    fn buildSnapshotValue(self: *BridgeServer, a: std.mem.Allocator, stream: std.Io.net.Stream) ?std.json.Value {
         const state_rep = self.rpc.request("get_state", null) catch {
             sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
-            return;
+            return null;
         };
         defer state_rep.deinit(self.gpa);
         if (state_rep == .err) {
             sendRpcError(a, self.io, stream, state_rep.err);
-            return;
+            return null;
         }
 
         const msg_rep = self.rpc.request("get_messages", "\"limit\":60") catch {
             sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
-            return;
+            return null;
         };
         defer msg_rep.deinit(self.gpa);
         if (msg_rep == .err) {
             sendRpcError(a, self.io, stream, msg_rep.err);
-            return;
+            return null;
         }
 
         const state_val = std.json.parseFromSliceLeaky(std.json.Value, a, state_rep.ok, .{}) catch {
             sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
-            return;
+            return null;
         };
         const msgs_val = std.json.parseFromSliceLeaky(std.json.Value, a, msg_rep.ok, .{}) catch {
             sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
-            return;
+            return null;
         };
         if (state_val != .object or msgs_val != .object) {
             sendJsonError(a, self.io, stream, 400, "Workspace operation failed.");
-            return;
+            return null;
         }
+
+        var stats_val: ?std.json.Value = null;
+        if (self.rpc.request("get_stats", null)) |stats_rep| {
+            defer stats_rep.deinit(self.gpa);
+            if (stats_rep == .ok) {
+                stats_val = std.json.parseFromSliceLeaky(std.json.Value, a, stats_rep.ok, .{}) catch null;
+            }
+        } else |_| {}
 
         const cmds_val = std.json.parseFromSliceLeaky(std.json.Value, a, self.init_info.commands_json, .{}) catch std.json.Value{ .array = .init(a) };
 
@@ -728,12 +841,15 @@ pub const BridgeServer = struct {
                 for (arr.array.items) |m| {
                     if (m != .object) continue;
                     var text_buf: std.ArrayList(u8) = .empty;
+                    var think_buf: std.ArrayList(u8) = .empty;
                     if (m.object.get("content")) |content| {
                         if (content == .array) {
                             for (content.array.items) |part| {
                                 if (part != .object) continue;
                                 if (getString(part.object, "text")) |t| {
                                     text_buf.appendSlice(a, t) catch {};
+                                } else if (getString(part.object, "thinking")) |th| {
+                                    think_buf.appendSlice(a, th) catch {};
                                 } else if (part.object.get("image") != null) {
                                     text_buf.appendSlice(a, "[Image]") catch {};
                                 }
@@ -745,6 +861,9 @@ pub const BridgeServer = struct {
                     if (m.object.get("role")) |r| try_put(&m_obj, a, "role", r);
                     if (m.object.get("tool_name")) |tn| try_put(&m_obj, a, "name", tn);
                     try_put(&m_obj, a, "text", .{ .string = truncated });
+                    if (think_buf.items.len > 0) {
+                        try_put(&m_obj, a, "thinking", .{ .string = rpc_mod.truncateUtf8(think_buf.items, max_message_chars) });
+                    }
                     out_msgs.append(.{ .object = m_obj }) catch {};
                 }
             }
@@ -764,12 +883,18 @@ pub const BridgeServer = struct {
         if (state_val.object.get("sandboxMode")) |v| try_put(&snap, a, "sandbox", v);
         if (state_val.object.get("model")) |v| try_put(&snap, a, "model", v);
         if (state_val.object.get("thinkingLevel")) |v| try_put(&snap, a, "thinking", v);
+        if (state_val.object.get("planMode")) |v| try_put(&snap, a, "planMode", v) else try_put(&snap, a, "planMode", .{ .bool = false });
+        if (stats_val) |sv| try_put(&snap, a, "stats", sv);
         try_put(&snap, a, "session", session_base);
         try_put(&snap, a, "commands", cmds_val);
         if (msgs_val.object.get("total")) |v| try_put(&snap, a, "total", v) else try_put(&snap, a, "total", .{ .integer = 0 });
         try_put(&snap, a, "messages", .{ .array = out_msgs });
+        return .{ .object = snap };
+    }
 
-        const json = std.json.Stringify.valueAlloc(a, std.json.Value{ .object = snap }, .{}) catch {
+    fn sendSnapshot(self: *BridgeServer, a: std.mem.Allocator, stream: std.Io.net.Stream) void {
+        const snap = self.buildSnapshotValue(a, stream) orelse return;
+        const json = std.json.Stringify.valueAlloc(a, snap, .{}) catch {
             sendJsonError(a, self.io, stream, 500, "Workspace operation failed.");
             return;
         };
@@ -843,13 +968,14 @@ fn readHttpRequest(a: std.mem.Allocator, stream: std.Io.net.Stream) !HttpRequest
         return req;
     }
 
+    const body_limit = if (std.mem.eql(u8, raw_path, "/api/turn")) max_turn_body_bytes else max_body_bytes;
     if (is_chunked) {
-        req.body = try readChunkedBody(a, stream, raw.items[body_start..]);
+        req.body = try readChunkedBody(a, stream, raw.items[body_start..], body_limit);
         return req;
     }
 
     const cl = content_length orelse 0;
-    if (cl > max_body_bytes) return error.RequestTooLarge;
+    if (cl > body_limit) return error.RequestTooLarge;
 
     var body_buf: std.ArrayList(u8) = .empty;
     const already = raw.items[body_start..];
@@ -868,7 +994,7 @@ fn readHttpRequest(a: std.mem.Allocator, stream: std.Io.net.Stream) !HttpRequest
     return req;
 }
 
-fn readChunkedBody(a: std.mem.Allocator, stream: std.Io.net.Stream, initial: []const u8) ![]const u8 {
+fn readChunkedBody(a: std.mem.Allocator, stream: std.Io.net.Stream, initial: []const u8, body_limit: usize) ![]const u8 {
     var pending: std.ArrayList(u8) = .empty;
     try pending.appendSlice(a, initial);
     var out: std.ArrayList(u8) = .empty;
@@ -893,7 +1019,7 @@ fn readChunkedBody(a: std.mem.Allocator, stream: std.Io.net.Stream, initial: []c
         const chunk_len = std.fmt.parseInt(usize, std.mem.trim(u8, size_line[0..semi], " \t"), 16) catch return error.BadRequest;
         cursor = line_end.? + 2;
         if (chunk_len == 0) break;
-        if (out.items.len + chunk_len > max_body_bytes) return error.RequestTooLarge;
+        if (out.items.len + chunk_len > body_limit) return error.RequestTooLarge;
 
         while (pending.items.len < cursor + chunk_len + 2) {
             const n = std.posix.read(stream.socket.handle, &tmp) catch return error.ConnectionClosed;
