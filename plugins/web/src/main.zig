@@ -22,6 +22,7 @@ const help_text =
     \\  --mcp                    Expose Streamable HTTP MCP endpoint at /mcp using the same pairing token
     \\  --allow-playground       Enable /mcp CORS for https://zpi.yuchu.me and localhost dev origins (implies --mcp)
     \\  --cors-origin ORIGIN     Allow an explicit browser Origin on /mcp (repeatable; implies --mcp)
+    \\  --trust-proxy            Accept reverse-proxy / tunnel Host headers on /mcp (still requires Bearer token)
     \\  --binary PATH            Path to zpi binary (auto-filled when launched via `zpi web`)
     \\  --provider ID            Override native provider ID
     \\  --model ID               Override native model ID
@@ -55,6 +56,7 @@ pub fn main(init: std.process.Init) !void {
     var auto_open = false;
     var mcp_enabled = false;
     var allow_playground = false;
+    var trust_proxy = false;
     var listen_port: u16 = 0;
     var cors_origins: std.ArrayList([]const u8) = .empty;
     var export_ext_dir: ?[]const u8 = null;
@@ -76,6 +78,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--allow-playground")) {
             mcp_enabled = true;
             allow_playground = true;
+        } else if (std.mem.eql(u8, arg, "--trust-proxy")) {
+            mcp_enabled = true;
+            trust_proxy = true;
         } else if (std.mem.eql(u8, arg, "--no-proxy")) {
             try extra_args.append(arena, "--no-proxy");
         } else if (try takeOption(args, &i, "--port")) |v| {
@@ -160,6 +165,7 @@ pub fn main(init: std.process.Init) !void {
         .port = listen_port,
         .mcp_enabled = mcp_enabled,
         .allow_playground = allow_playground,
+        .trust_proxy = trust_proxy,
         .cors_origins = cors_origins.items,
     });
     defer {

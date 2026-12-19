@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "apiMajor": 1,
   "id": "web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "app",
   "runtime": "executable",
   "entries": {
@@ -13,20 +13,20 @@
   },
   "downloads": {
     "darwin-arm64": {
-      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.0/zpi-web-darwin-arm64",
-      "sha256": "6798d2c54d2e9b4a14ddef4bda3c1515fb4c1006ce3874d67691fa6daa895cc4"
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.1/zpi-web-darwin-arm64",
+      "sha256": "0d866579b142e96397409bf362b50268c3f61a487be1c16d89643e22851192c4"
     },
     "darwin-x64": {
-      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.0/zpi-web-darwin-x64",
-      "sha256": "e861497fcd7b823c7ec53330b6a2e1712aef3ce922f953b4fabd71ec2f01965e"
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.1/zpi-web-darwin-x64",
+      "sha256": "8d374da69e7d9fdd14788bde4b24195446b277e742c05b915b87260bf86bcb3a"
     },
     "linux-arm64": {
-      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.0/zpi-web-linux-arm64",
-      "sha256": "b7520b37e85e82f5de9d5f67b69bf6dbe5bb45fc2306891f7526b547e7d3a8d0"
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.1/zpi-web-linux-arm64",
+      "sha256": "8f1e08ee2a57dbe1e4cfc02cfcb468047ea8a403dbb2d0c1683aeb1e960a5330"
     },
     "linux-x64": {
-      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.0/zpi-web-linux-x64",
-      "sha256": "e627f4e6c910bb7163acf51d937cc810feb37bc0bf63917c174ab84c5c3ef066"
+      "url": "https://github.com/syuchua/zpi-plugins/releases/download/v0.4.1/zpi-web-linux-x64",
+      "sha256": "94dfb63c5009c581634657f4cad5d09d5088ebf1607fd92d94ac8a42bb980c27"
     }
   }
 }

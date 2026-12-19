@@ -59,6 +59,7 @@ pub const Options = struct {
     port: u16 = 0,
     mcp_enabled: bool = false,
     allow_playground: bool = false,
+    trust_proxy: bool = false,
     cors_origins: []const []const u8 = &.{},
 };
 
@@ -95,6 +96,7 @@ pub const BridgeServer = struct {
     edit: bool,
     mcp_enabled: bool,
     allow_playground: bool,
+    trust_proxy: bool,
     cors_origins: []const []const u8,
     mcp_session_id: [32]u8,
     port: u16,
@@ -163,6 +165,7 @@ pub const BridgeServer = struct {
             .edit = opts.edit,
             .mcp_enabled = opts.mcp_enabled,
             .allow_playground = opts.allow_playground,
+            .trust_proxy = opts.trust_proxy,
             .cors_origins = opts.cors_origins,
             .mcp_session_id = mcp_sid,
             .port = port,
@@ -269,7 +272,11 @@ pub const BridgeServer = struct {
 
         // Optional Streamable HTTP MCP endpoint (`/mcp`) when `--mcp` / `--allow-playground` is enabled.
         if (self.mcp_enabled and std.mem.eql(u8, req.path, "/mcp")) {
-            if (req.host == null or (!std.mem.eql(u8, req.host.?, self.host_header) and !std.mem.eql(u8, req.host.?, self.localhost_header))) {
+            const host_ok = if (req.host) |h|
+                (self.trust_proxy and h.len > 0) or std.mem.eql(u8, h, self.host_header) or std.mem.eql(u8, h, self.localhost_header)
+            else
+                false;
+            if (!host_ok) {
                 sendJsonError(a, self.io, stream, 403, "Invalid host.");
                 return;
             }
