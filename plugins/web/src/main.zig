@@ -11,13 +11,17 @@ const help_text =
     \\zpi-web - Pure-Zig browser workspace bridge for Zpi
     \\
     \\Usage:
-    \\  zpi web [--workspace DIR] [--edit] [--open] [--binary PATH] [--provider ID] [--model ID] [--endpoint URL]
+    \\  zpi web [--workspace DIR] [--edit] [--open] [--mcp] [--allow-playground] [--cors-origin ORIGIN] [--port PORT] [--binary PATH] [--provider ID] [--model ID] [--endpoint URL]
     \\  zpi web --export-extension DIR [--wasm PATH]
     \\
     \\Options:
     \\  --workspace DIR          Trusted local workspace directory (default: .)
-    \\  --edit                   Enable manual file creation and saves in the browser panel
+    \\  --edit                   Enable manual file creation and saves in the browser panel (and MCP workspace_write)
     \\  --open                   Open the workspace URL in your default browser (auto-pairs via fragment)
+    \\  --port PORT              Bind loopback HTTP port (default: 0 for ephemeral)
+    \\  --mcp                    Expose Streamable HTTP MCP endpoint at /mcp using the same pairing token
+    \\  --allow-playground       Enable /mcp CORS for https://zpi.yuchu.me and localhost dev origins (implies --mcp)
+    \\  --cors-origin ORIGIN     Allow an explicit browser Origin on /mcp (repeatable; implies --mcp)
     \\  --binary PATH            Path to zpi binary (auto-filled when launched via `zpi web`)
     \\  --provider ID            Override native provider ID
     \\  --model ID               Override native model ID
@@ -49,6 +53,10 @@ pub fn main(init: std.process.Init) !void {
     var binary: []const u8 = "zpi";
     var edit = false;
     var auto_open = false;
+    var mcp_enabled = false;
+    var allow_playground = false;
+    var listen_port: u16 = 0;
+    var cors_origins: std.ArrayList([]const u8) = .empty;
     var export_ext_dir: ?[]const u8 = null;
     var wasm_src: ?[]const u8 = null;
     var extra_args: std.ArrayList([]const u8) = .empty;
@@ -63,8 +71,25 @@ pub fn main(init: std.process.Init) !void {
             edit = true;
         } else if (std.mem.eql(u8, arg, "--open")) {
             auto_open = true;
+        } else if (std.mem.eql(u8, arg, "--mcp")) {
+            mcp_enabled = true;
+        } else if (std.mem.eql(u8, arg, "--allow-playground")) {
+            mcp_enabled = true;
+            allow_playground = true;
         } else if (std.mem.eql(u8, arg, "--no-proxy")) {
             try extra_args.append(arena, "--no-proxy");
+        } else if (try takeOption(args, &i, "--port")) |v| {
+            listen_port = std.fmt.parseInt(u16, v, 10) catch {
+                try std.Io.File.stderr().writeStreamingAll(io, "Invalid --port value.\n");
+                std.process.exit(2);
+            };
+        } else if (try takeOption(args, &i, "--cors-origin")) |v| {
+            if (!server_mod.isValidOrigin(v)) {
+                try std.Io.File.stderr().writeStreamingAll(io, "Invalid --cors-origin value.\n");
+                std.process.exit(2);
+            }
+            mcp_enabled = true;
+            try cors_origins.append(arena, v);
         } else if (try takeOption(args, &i, "--workspace")) |v| {
             workspace_raw = v;
         } else if (try takeOption(args, &i, "--binary")) |v| {
@@ -130,7 +155,13 @@ pub fn main(init: std.process.Init) !void {
     const file_store = files_mod.FileStore.init(io, root, edit, init.environ_map.get("PATH"));
     const root_name = std.fs.path.basename(root);
 
-    const srv = try server_mod.BridgeServer.init(gpa, io, rpc, file_store, init_info, root_name, edit);
+    const srv = try server_mod.BridgeServer.initWithOptions(gpa, io, rpc, file_store, init_info, root_name, .{
+        .edit = edit,
+        .port = listen_port,
+        .mcp_enabled = mcp_enabled,
+        .allow_playground = allow_playground,
+        .cors_origins = cors_origins.items,
+    });
     defer {
         global_server.store(null, .release);
         srv.deinit();
@@ -139,15 +170,28 @@ pub fn main(init: std.process.Init) !void {
     global_server.store(srv, .release);
     installSignalHandlers();
 
-    const banner = try arena.print(
-        "Zpi Web  {s}\nWorkspace  {s}\nFile panel  {s}\nPairing code  {s}\n",
-        .{
-            srv.origin,
-            root,
-            if (edit) "editable" else "read-only",
-            srv.token,
-        },
-    );
+    const banner = if (mcp_enabled)
+        try arena.print(
+            "Zpi Web  {s}\nWorkspace  {s}\nFile panel  {s}\nPairing code  {s}\nMCP endpoint  {s}/mcp\nMCP CORS  {s}\n",
+            .{
+                srv.origin,
+                root,
+                if (edit) "editable" else "read-only",
+                srv.token,
+                srv.origin,
+                if (allow_playground) "https://zpi.yuchu.me + localhost (Playground ready)" else if (cors_origins.items.len > 0) "custom allowlist" else "same-origin only (add --allow-playground for browser Playground)",
+            },
+        )
+    else
+        try arena.print(
+            "Zpi Web  {s}\nWorkspace  {s}\nFile panel  {s}\nPairing code  {s}\n",
+            .{
+                srv.origin,
+                root,
+                if (edit) "editable" else "read-only",
+                srv.token,
+            },
+        );
     try std.Io.File.stdout().writeStreamingAll(io, banner);
 
     if (auto_open) {

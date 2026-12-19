@@ -43,7 +43,7 @@ const baseEnv = {
   OPENAI_API_KEY: 'offline',
 };
 
-async function startZigBridge({ edit = false } = {}) {
+async function startZigBridge({ edit = false, mcp = false, allowPlayground = false } = {}) {
   const args = [
     '--workspace', workspace,
     '--binary', zpiBin,
@@ -54,6 +54,8 @@ async function startZigBridge({ edit = false } = {}) {
     '--tools', 'write',
   ];
   if (edit) args.push('--edit');
+  if (mcp) args.push('--mcp');
+  if (allowPlayground) args.push('--allow-playground');
 
   const child = spawn(webBin, args, { env: baseEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
@@ -234,7 +236,7 @@ try {
 
   // 4. Exercise editable bridge (--edit), optimistic concurrency, and Git diffs.
   await bridge.close();
-  bridge = await startZigBridge({ edit: true });
+  bridge = await startZigBridge({ edit: true, mcp: true, allowPlayground: true });
   const file = await api('read', { path });
   const updated = { path, version: file.version, text: 'first\nthird\n' };
   await api('save', updated);
@@ -248,7 +250,64 @@ try {
   assert.match((await api('diff', { path })).patch, /-second\n\+third/);
   assert.match((await api('diff', create)).patch, /\+created/);
 
-  console.log('Pure-Zig zpi-web passed real RPC, approvals, cancellation, disconnect, sessions, scoped files, Git diffs, and extension export.');
+  // 5. Exercise Streamable HTTP MCP endpoint (`/mcp`) with Playground CORS + PNA + Bearer token.
+  const preflight = await fetch(bridge.origin + '/mcp', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://zpi.yuchu.me', 'Access-Control-Request-Method': 'POST' },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://zpi.yuchu.me');
+  assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
+
+  const blockedOrigin = await fetch(bridge.origin + '/mcp', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://evil.example' },
+  });
+  assert.equal(blockedOrigin.status, 403);
+
+  const unauthMcp = await fetch(bridge.origin + '/mcp', {
+    method: 'POST',
+    headers: { Origin: 'https://zpi.yuchu.me', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+  });
+  assert.equal(unauthMcp.status, 401);
+
+  const mcpPost = async (payload, sid = '') => {
+    const r = await fetch(bridge.origin + '/mcp', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://zpi.yuchu.me',
+        Authorization: 'Bearer ' + bridge.token,
+        'Content-Type': 'application/json',
+        ...(sid ? { 'Mcp-Session-Id': sid } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    return { status: r.status, sid: r.headers.get('mcp-session-id'), body: r.status === 202 ? null : await r.json() };
+  };
+
+  const initRes = await mcpPost({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+  assert.equal(initRes.status, 200);
+  assert.equal(initRes.body.result.serverInfo.name, 'zpi-web');
+  assert.ok(initRes.sid && initRes.sid.length > 0);
+
+  const notifRes = await mcpPost({ jsonrpc: '2.0', method: 'notifications/initialized' }, initRes.sid);
+  assert.equal(notifRes.status, 202);
+
+  const listRes = await mcpPost({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, initRes.sid);
+  assert.ok(listRes.body.result.tools.some(t => t.name === 'workspace_read'));
+  assert.ok(listRes.body.result.tools.some(t => t.name === 'workspace_write'));
+  assert.ok(listRes.body.result.tools.some(t => t.name === 'zpi_status'));
+
+  const readRes = await mcpPost({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'workspace_read', arguments: { path: 'src/new.txt' } } }, initRes.sid);
+  assert.equal(readRes.body.result.isError, false);
+  assert.match(readRes.body.result.content[0].text, /created/);
+
+  const statusRes = await mcpPost({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'zpi_status', arguments: {} } }, initRes.sid);
+  assert.equal(statusRes.body.result.isError, false);
+  assert.match(statusRes.body.result.content[0].text, /fixture/);
+
+  console.log('Pure-Zig zpi-web passed real RPC, approvals, cancellation, disconnect, sessions, scoped files, Git diffs, MCP /mcp endpoint, and extension export.');
 } finally {
   await bridge?.close();
   model.close();

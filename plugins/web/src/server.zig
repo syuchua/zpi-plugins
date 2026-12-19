@@ -54,6 +54,37 @@ const security_headers =
     "Referrer-Policy: no-referrer\r\n" ++
     "Connection: close\r\n";
 
+pub const Options = struct {
+    edit: bool = false,
+    port: u16 = 0,
+    mcp_enabled: bool = false,
+    allow_playground: bool = false,
+    cors_origins: []const []const u8 = &.{},
+};
+
+pub fn isValidOrigin(origin: []const u8) bool {
+    if (origin.len < 8 or origin.len > 256) return false;
+    if (!(std.mem.startsWith(u8, origin, "https://") or std.mem.startsWith(u8, origin, "http://"))) return false;
+    for (origin) |ch| {
+        if (ch == '\r' or ch == '\n' or ch == ' ' or ch == 0) return false;
+    }
+    return true;
+}
+
+pub fn isAllowedMcpOrigin(origin: []const u8, self_origin: []const u8, allow_playground: bool, extra: []const []const u8) bool {
+    if (!isValidOrigin(origin)) return false;
+    if (std.mem.eql(u8, origin, self_origin)) return true;
+    for (extra) |allowed| {
+        if (std.mem.eql(u8, origin, allowed)) return true;
+    }
+    if (!allow_playground) return false;
+    if (std.mem.eql(u8, origin, "https://zpi.yuchu.me")) return true;
+    if (std.mem.startsWith(u8, origin, "http://127.0.0.1:") or std.mem.eql(u8, origin, "http://127.0.0.1")) return true;
+    if (std.mem.startsWith(u8, origin, "http://localhost:") or std.mem.eql(u8, origin, "http://localhost")) return true;
+    if (std.mem.startsWith(u8, origin, "http://[::1]:") or std.mem.eql(u8, origin, "http://[::1]")) return true;
+    return false;
+}
+
 pub const BridgeServer = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -62,8 +93,13 @@ pub const BridgeServer = struct {
     init_info: rpc_mod.InitInfo,
     root_name: []const u8,
     edit: bool,
+    mcp_enabled: bool,
+    allow_playground: bool,
+    cors_origins: []const []const u8,
+    mcp_session_id: [32]u8,
     port: u16,
     host_header: []u8,
+    localhost_header: []u8,
     origin: []u8,
     token: [32]u8,
     bearer_expected: []u8,
@@ -80,7 +116,19 @@ pub const BridgeServer = struct {
         root_name: []const u8,
         edit: bool,
     ) !*BridgeServer {
-        const addr: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = 0 } };
+        return initWithOptions(gpa, io, rpc, files, init_info, root_name, .{ .edit = edit });
+    }
+
+    pub fn initWithOptions(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        rpc: *rpc_mod.RpcClient,
+        files: files_mod.FileStore,
+        init_info: rpc_mod.InitInfo,
+        root_name: []const u8,
+        opts: Options,
+    ) !*BridgeServer {
+        const addr: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = opts.port } };
         var tcp_server = try addr.listen(io, .{ .reuse_address = true });
         errdefer tcp_server.deinit(io);
         const port = tcp_server.socket.address.getPort();
@@ -90,8 +138,15 @@ pub const BridgeServer = struct {
         var token: [32]u8 = undefined;
         _ = std.base64.url_safe_no_pad.Encoder.encode(&token, &raw_token);
 
+        var raw_sid: [24]u8 = undefined;
+        io.random(&raw_sid);
+        var mcp_sid: [32]u8 = undefined;
+        _ = std.base64.url_safe_no_pad.Encoder.encode(&mcp_sid, &raw_sid);
+
         const host_header = try gpa.print("127.0.0.1:{d}", .{port});
         errdefer gpa.free(host_header);
+        const localhost_header = try gpa.print("localhost:{d}", .{port});
+        errdefer gpa.free(localhost_header);
         const origin = try gpa.print("http://127.0.0.1:{d}", .{port});
         errdefer gpa.free(origin);
         const bearer = try gpa.print("Bearer {s}", .{token});
@@ -105,9 +160,14 @@ pub const BridgeServer = struct {
             .files = files,
             .init_info = init_info,
             .root_name = root_name,
-            .edit = edit,
+            .edit = opts.edit,
+            .mcp_enabled = opts.mcp_enabled,
+            .allow_playground = opts.allow_playground,
+            .cors_origins = opts.cors_origins,
+            .mcp_session_id = mcp_sid,
             .port = port,
             .host_header = host_header,
+            .localhost_header = localhost_header,
             .origin = origin,
             .token = token,
             .bearer_expected = bearer,
@@ -126,6 +186,7 @@ pub const BridgeServer = struct {
         }
         self.init_info.deinit(self.gpa);
         self.gpa.free(self.host_header);
+        self.gpa.free(self.localhost_header);
         self.gpa.free(self.origin);
         self.gpa.free(self.bearer_expected);
         self.gpa.destroy(self);
@@ -139,6 +200,17 @@ pub const BridgeServer = struct {
 
     pub fn serve(self: *BridgeServer) void {
         while (!self.stop_flag.load(.acquire)) {
+            var pfd = [_]std.posix.pollfd{.{
+                .fd = self.tcp_server.socket.handle,
+                .events = std.posix.POLL.IN,
+                .revents = 0,
+            }};
+            const ready = std.posix.poll(&pfd, 100) catch {
+                if (self.stop_flag.load(.acquire)) break;
+                continue;
+            };
+            if (ready == 0) continue;
+            if (self.stop_flag.load(.acquire)) break;
             const stream = self.tcp_server.accept(self.io) catch {
                 if (self.stop_flag.load(.acquire)) break;
                 self.io.sleep(.fromMilliseconds(10), .awake) catch {};
@@ -194,6 +266,16 @@ pub const BridgeServer = struct {
             }
             return;
         };
+
+        // Optional Streamable HTTP MCP endpoint (`/mcp`) when `--mcp` / `--allow-playground` is enabled.
+        if (self.mcp_enabled and std.mem.eql(u8, req.path, "/mcp")) {
+            if (req.host == null or (!std.mem.eql(u8, req.host.?, self.host_header) and !std.mem.eql(u8, req.host.?, self.localhost_header))) {
+                sendJsonError(a, self.io, stream, 403, "Invalid host.");
+                return;
+            }
+            self.handleMcpRequest(a, stream, req);
+            return;
+        }
 
         // Host header validation.
         if (req.host == null or !std.mem.eql(u8, req.host.?, self.host_header)) {
@@ -900,6 +982,244 @@ pub const BridgeServer = struct {
         };
         sendResponse(a, self.io, stream, 200, "application/json", json);
     }
+
+    fn handleMcpRequest(self: *BridgeServer, a: std.mem.Allocator, stream: std.Io.net.Stream, req: HttpRequest) void {
+        const cors_origin: ?[]const u8 = if (req.origin) |orig| blk: {
+            if (isAllowedMcpOrigin(orig, self.origin, self.allow_playground, self.cors_origins)) break :blk orig;
+            break :blk null;
+        } else null;
+
+        if (std.mem.eql(u8, req.method, "OPTIONS")) {
+            if (cors_origin == null) {
+                sendMcpResponse(a, self.io, stream, 403, "{\"error\":\"Origin not allowed. Pass --allow-playground or --cors-origin.\"}", null, null);
+                return;
+            }
+            sendMcpPreflight(a, self.io, stream, cors_origin.?);
+            return;
+        }
+
+        if (req.origin != null and cors_origin == null) {
+            sendMcpResponse(a, self.io, stream, 403, "{\"error\":\"Origin not allowed. Pass --allow-playground or --cors-origin.\"}", null, null);
+            return;
+        }
+
+        if (req.authorization == null or !constantTimeEql(req.authorization.?, self.bearer_expected)) {
+            sendMcpResponse(a, self.io, stream, 401, "{\"error\":\"Unauthorized: missing or invalid Bearer pairing token.\"}", cors_origin, null);
+            return;
+        }
+
+        if (std.mem.eql(u8, req.method, "DELETE")) {
+            sendMcpResponse(a, self.io, stream, 204, "", cors_origin, null);
+            return;
+        }
+
+        if (!std.mem.eql(u8, req.method, "POST")) {
+            sendMcpResponse(a, self.io, stream, 405, "{\"error\":\"Method not allowed. Use POST /mcp.\"}", cors_origin, null);
+            return;
+        }
+
+        if (req.content_type == null or !isJsonContentType(req.content_type.?)) {
+            sendMcpResponse(a, self.io, stream, 415, "{\"error\":\"Content-Type must be application/json.\"}", cors_origin, null);
+            return;
+        }
+
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, req.body, .{}) catch {
+            sendMcpResponse(a, self.io, stream, 200, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}", cors_origin, req.mcp_session_id);
+            return;
+        };
+        if (parsed != .object) {
+            sendMcpResponse(a, self.io, stream, 200, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}", cors_origin, req.mcp_session_id);
+            return;
+        }
+        const obj = parsed.object;
+        const id_val = obj.get("id");
+        const method = getString(obj, "method") orelse {
+            if (id_val == null) {
+                sendMcpResponse(a, self.io, stream, 202, "", cors_origin, req.mcp_session_id);
+                return;
+            }
+            const err_j = encodeMcpError(a, id_val, -32600, "Invalid Request: missing method") catch return;
+            sendMcpResponse(a, self.io, stream, 200, err_j, cors_origin, req.mcp_session_id);
+            return;
+        };
+
+        if (std.mem.startsWith(u8, method, "notifications/")) {
+            sendMcpResponse(a, self.io, stream, 202, "", cors_origin, req.mcp_session_id);
+            return;
+        }
+        if (std.mem.eql(u8, method, "initialize")) {
+            const resp = self.encodeMcpInitialize(a, id_val) catch return;
+            sendMcpResponse(a, self.io, stream, 200, resp, cors_origin, &self.mcp_session_id);
+            return;
+        }
+        if (std.mem.eql(u8, method, "ping")) {
+            const resp = encodeMcpRawResult(a, id_val, "{}") catch return;
+            sendMcpResponse(a, self.io, stream, 200, resp, cors_origin, req.mcp_session_id);
+            return;
+        }
+        if (std.mem.eql(u8, method, "tools/list")) {
+            const resp = self.encodeMcpToolsList(a, id_val) catch return;
+            sendMcpResponse(a, self.io, stream, 200, resp, cors_origin, req.mcp_session_id);
+            return;
+        }
+        if (std.mem.eql(u8, method, "tools/call")) {
+            const params = obj.get("params") orelse {
+                const err_j = encodeMcpError(a, id_val, -32602, "Missing params") catch return;
+                sendMcpResponse(a, self.io, stream, 200, err_j, cors_origin, req.mcp_session_id);
+                return;
+            };
+            const resp = self.handleMcpToolCall(a, id_val, params) catch return;
+            sendMcpResponse(a, self.io, stream, 200, resp, cors_origin, req.mcp_session_id);
+            return;
+        }
+        if (std.mem.eql(u8, method, "resources/list")) {
+            const resp = encodeMcpRawResult(a, id_val, "{\"resources\":[]}") catch return;
+            sendMcpResponse(a, self.io, stream, 200, resp, cors_origin, req.mcp_session_id);
+            return;
+        }
+        if (std.mem.eql(u8, method, "prompts/list")) {
+            const resp = encodeMcpRawResult(a, id_val, "{\"prompts\":[]}") catch return;
+            sendMcpResponse(a, self.io, stream, 200, resp, cors_origin, req.mcp_session_id);
+            return;
+        }
+
+        if (id_val == null) {
+            sendMcpResponse(a, self.io, stream, 202, "", cors_origin, req.mcp_session_id);
+            return;
+        }
+        const err_j = encodeMcpError(a, id_val, -32601, "Method not found") catch return;
+        sendMcpResponse(a, self.io, stream, 200, err_j, cors_origin, req.mcp_session_id);
+    }
+
+    fn encodeMcpInitialize(self: *BridgeServer, a: std.mem.Allocator, id_val: ?std.json.Value) ![]const u8 {
+        var out = std.Io.Writer.Allocating.init(a);
+        var jw: std.json.Stringify = .{ .writer = &out.writer };
+        try jw.beginObject();
+        try jw.objectField("jsonrpc");
+        try jw.write("2.0");
+        try writeMcpId(&jw, id_val);
+        try jw.objectField("result");
+        try jw.beginObject();
+        try jw.objectField("protocolVersion");
+        try jw.write("2025-11-25");
+        try jw.objectField("capabilities");
+        try jw.beginObject();
+        try jw.objectField("tools");
+        try jw.beginObject();
+        try jw.objectField("listChanged");
+        try jw.write(false);
+        try jw.endObject();
+        try jw.endObject();
+        try jw.objectField("serverInfo");
+        try jw.beginObject();
+        try jw.objectField("name");
+        try jw.write("zpi-web");
+        try jw.objectField("version");
+        try jw.write(self.init_info.zpi_version);
+        try jw.endObject();
+        try jw.objectField("instructions");
+        const instr = try a.print("Zpi Web workspace MCP bridge ({s}, {s}).", .{ self.root_name, if (self.edit) "editable" else "read-only" });
+        try jw.write(instr);
+        try jw.endObject();
+        try jw.endObject();
+        return out.written();
+    }
+
+    fn encodeMcpToolsList(self: *BridgeServer, a: std.mem.Allocator, id_val: ?std.json.Value) ![]const u8 {
+        const read_only_list =
+            \\{"tools":[
+            \\{"name":"workspace_list","description":"List files and subdirectories inside the authorized workspace.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Relative path inside workspace (empty for root)"}},"additionalProperties":false}},
+            \\{"name":"workspace_read","description":"Read a UTF-8 file inside the authorized workspace along with its SHA-256 version hash.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Relative file path inside workspace"}},"required":["path"],"additionalProperties":false}},
+            \\{"name":"workspace_changes","description":"Inspect Git modified/untracked files inside the authorized workspace.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+            \\{"name":"workspace_diff","description":"Return the unified Git diff against HEAD for a relative path inside the workspace.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Relative file path inside workspace"}},"required":["path"],"additionalProperties":false}},
+            \\{"name":"zpi_status","description":"Return live status, active model, sandbox mode, and context/cache telemetry from the backing Zpi RPC runtime.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}
+            \\]}
+        ;
+        const editable_list =
+            \\{"tools":[
+            \\{"name":"workspace_list","description":"List files and subdirectories inside the authorized workspace.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Relative path inside workspace (empty for root)"}},"additionalProperties":false}},
+            \\{"name":"workspace_read","description":"Read a UTF-8 file inside the authorized workspace along with its SHA-256 version hash.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Relative file path inside workspace"}},"required":["path"],"additionalProperties":false}},
+            \\{"name":"workspace_write","description":"Create or atomically overwrite a UTF-8 file inside the authorized workspace (enabled via --edit). Pass expected version from workspace_read for optimistic concurrency.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"version":{"type":"string","description":"Expected SHA-256 version when overwriting an existing file"}},"required":["path","content"],"additionalProperties":false}},
+            \\{"name":"workspace_changes","description":"Inspect Git modified/untracked files inside the authorized workspace.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+            \\{"name":"workspace_diff","description":"Return the unified Git diff against HEAD for a relative path inside the workspace.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Relative file path inside workspace"}},"required":["path"],"additionalProperties":false}},
+            \\{"name":"zpi_status","description":"Return live status, active model, sandbox mode, and context/cache telemetry from the backing Zpi RPC runtime.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}
+            \\]}
+        ;
+        return encodeMcpRawResult(a, id_val, if (self.edit) editable_list else read_only_list);
+    }
+
+    fn handleMcpToolCall(self: *BridgeServer, a: std.mem.Allocator, id_val: ?std.json.Value, params: std.json.Value) ![]const u8 {
+        if (params != .object) return encodeMcpError(a, id_val, -32602, "Invalid params");
+        const name = getString(params.object, "name") orelse return encodeMcpError(a, id_val, -32602, "Missing tool name");
+        const empty_obj = std.json.ObjectMap.empty;
+        const args = if (params.object.get("arguments")) |v| blk: {
+            if (v != .object) return encodeMcpError(a, id_val, -32602, "arguments must be object");
+            break :blk v.object;
+        } else empty_obj;
+
+        if (std.mem.eql(u8, name, "workspace_list")) {
+            const rel = getString(args, "path") orelse "";
+            var web_err: ?files_mod.WebError = null;
+            const res = self.files.list(a, rel, &web_err) catch {
+                const msg = if (web_err) |e| e.message else "Workspace list failed.";
+                return encodeMcpToolResult(a, id_val, msg, true);
+            };
+            const json = try std.json.Stringify.valueAlloc(a, res, .{});
+            return encodeMcpToolResult(a, id_val, json, false);
+        }
+        if (std.mem.eql(u8, name, "workspace_read")) {
+            const rel = getString(args, "path") orelse return encodeMcpToolResult(a, id_val, "Missing required argument: path", true);
+            var web_err: ?files_mod.WebError = null;
+            const res = self.files.read(a, rel, &web_err) catch {
+                const msg = if (web_err) |e| e.message else "Workspace read failed.";
+                return encodeMcpToolResult(a, id_val, msg, true);
+            };
+            const out_text = try a.print("# {s} (sha256: {s})\n{s}", .{ rel, res.version, res.text });
+            return encodeMcpToolResult(a, id_val, out_text, false);
+        }
+        if (std.mem.eql(u8, name, "workspace_write")) {
+            if (!self.edit) return encodeMcpToolResult(a, id_val, "Refused: zpi-web was started without --edit.", true);
+            const rel = getString(args, "path") orelse return encodeMcpToolResult(a, id_val, "Missing required argument: path", true);
+            const content = getString(args, "content") orelse return encodeMcpToolResult(a, id_val, "Missing required argument: content", true);
+            const expected = getString(args, "version");
+            var web_err: ?files_mod.WebError = null;
+            const ver = self.files.save(a, rel, content, expected, &web_err) catch {
+                const msg = if (web_err) |e| e.message else "Workspace write failed.";
+                return encodeMcpToolResult(a, id_val, msg, true);
+            };
+            const msg = try a.print("Saved {s} (sha256: {s})", .{ rel, ver });
+            return encodeMcpToolResult(a, id_val, msg, false);
+        }
+        if (std.mem.eql(u8, name, "workspace_changes")) {
+            var web_err: ?files_mod.WebError = null;
+            const res = self.files.changes(a, &web_err) catch {
+                const msg = if (web_err) |e| e.message else "Git changes check failed.";
+                return encodeMcpToolResult(a, id_val, msg, true);
+            };
+            const json = try std.json.Stringify.valueAlloc(a, res, .{});
+            return encodeMcpToolResult(a, id_val, json, false);
+        }
+        if (std.mem.eql(u8, name, "workspace_diff")) {
+            const rel = getString(args, "path") orelse return encodeMcpToolResult(a, id_val, "Missing required argument: path", true);
+            var web_err: ?files_mod.WebError = null;
+            const patch_text = self.files.patch(a, rel, &web_err) catch {
+                const msg = if (web_err) |e| e.message else "Git diff failed.";
+                return encodeMcpToolResult(a, id_val, msg, true);
+            };
+            return encodeMcpToolResult(a, id_val, if (patch_text.len > 0) patch_text else "(no diff)", false);
+        }
+        if (std.mem.eql(u8, name, "zpi_status")) {
+            const state_rep = self.rpc.request("get_state", null) catch {
+                return encodeMcpToolResult(a, id_val, "Failed to query Zpi RPC state.", true);
+            };
+            defer state_rep.deinit(self.gpa);
+            switch (state_rep) {
+                .err => |e| return encodeMcpToolResult(a, id_val, e.message, true),
+                .ok => |data_json| return encodeMcpToolResult(a, id_val, data_json, false),
+            }
+        }
+        return encodeMcpError(a, id_val, -32602, "Unknown tool");
+    }
 };
 
 const HttpRequest = struct {
@@ -909,6 +1229,7 @@ const HttpRequest = struct {
     origin: ?[]const u8 = null,
     content_type: ?[]const u8 = null,
     authorization: ?[]const u8 = null,
+    mcp_session_id: ?[]const u8 = null,
     body: []const u8 = "",
 };
 
@@ -957,6 +1278,8 @@ fn readHttpRequest(a: std.mem.Allocator, stream: std.Io.net.Stream) !HttpRequest
             req.content_type = val;
         } else if (std.ascii.eqlIgnoreCase(name, "authorization")) {
             req.authorization = val;
+        } else if (std.ascii.eqlIgnoreCase(name, "mcp-session-id")) {
+            req.mcp_session_id = val;
         } else if (std.ascii.eqlIgnoreCase(name, "content-length")) {
             content_length = std.fmt.parseInt(usize, val, 10) catch return error.BadRequest;
         } else if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
@@ -964,7 +1287,7 @@ fn readHttpRequest(a: std.mem.Allocator, stream: std.Io.net.Stream) !HttpRequest
         }
     }
 
-    if (std.mem.eql(u8, method, "GET")) {
+    if (std.mem.eql(u8, method, "GET") or std.mem.eql(u8, method, "OPTIONS") or std.mem.eql(u8, method, "DELETE")) {
         return req;
     }
 
@@ -1143,14 +1466,135 @@ fn isValidThinkingLevel(s: []const u8) bool {
     return false;
 }
 
+fn isJsonContentType(ct: []const u8) bool {
+    const semi = std.mem.indexOfScalar(u8, ct, ';') orelse ct.len;
+    const base = std.mem.trim(u8, ct[0..semi], " \t");
+    return std.ascii.eqlIgnoreCase(base, "application/json");
+}
+
+fn writeMcpId(jw: *std.json.Stringify, id_val: ?std.json.Value) !void {
+    try jw.objectField("id");
+    if (id_val) |id| try jw.write(id) else try jw.write(null);
+}
+
+fn encodeMcpRawResult(a: std.mem.Allocator, id_val: ?std.json.Value, raw_result: []const u8) ![]const u8 {
+    var out = std.Io.Writer.Allocating.init(a);
+    var jw: std.json.Stringify = .{ .writer = &out.writer };
+    try jw.beginObject();
+    try jw.objectField("jsonrpc");
+    try jw.write("2.0");
+    try writeMcpId(&jw, id_val);
+    try jw.objectField("result");
+    try jw.beginWriteRaw();
+    try jw.writer.writeAll(raw_result);
+    jw.endWriteRaw();
+    try jw.endObject();
+    return out.written();
+}
+
+fn encodeMcpError(a: std.mem.Allocator, id_val: ?std.json.Value, code: i32, message: []const u8) ![]const u8 {
+    var out = std.Io.Writer.Allocating.init(a);
+    var jw: std.json.Stringify = .{ .writer = &out.writer };
+    try jw.beginObject();
+    try jw.objectField("jsonrpc");
+    try jw.write("2.0");
+    try writeMcpId(&jw, id_val);
+    try jw.objectField("error");
+    try jw.beginObject();
+    try jw.objectField("code");
+    try jw.write(code);
+    try jw.objectField("message");
+    try jw.write(message);
+    try jw.endObject();
+    try jw.endObject();
+    return out.written();
+}
+
+fn encodeMcpToolResult(a: std.mem.Allocator, id_val: ?std.json.Value, text: []const u8, is_error: bool) ![]const u8 {
+    var out = std.Io.Writer.Allocating.init(a);
+    var jw: std.json.Stringify = .{ .writer = &out.writer };
+    try jw.beginObject();
+    try jw.objectField("jsonrpc");
+    try jw.write("2.0");
+    try writeMcpId(&jw, id_val);
+    try jw.objectField("result");
+    try jw.beginObject();
+    try jw.objectField("content");
+    try jw.beginArray();
+    try jw.beginObject();
+    try jw.objectField("type");
+    try jw.write("text");
+    try jw.objectField("text");
+    try jw.write(text);
+    try jw.endObject();
+    try jw.endArray();
+    try jw.objectField("isError");
+    try jw.write(is_error);
+    try jw.endObject();
+    try jw.endObject();
+    return out.written();
+}
+
+fn sendMcpPreflight(a: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream, origin: []const u8) void {
+    const resp = a.print(
+        "HTTP/1.1 204 No Content\r\n" ++
+            "Access-Control-Allow-Origin: {s}\r\n" ++
+            "Access-Control-Allow-Methods: POST, DELETE, OPTIONS\r\n" ++
+            "Access-Control-Allow-Headers: Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version\r\n" ++
+            "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" ++
+            "Access-Control-Allow-Private-Network: true\r\n" ++
+            "Access-Control-Max-Age: 600\r\n" ++
+            "Vary: Origin\r\n" ++
+            "Cache-Control: no-store\r\n" ++
+            "Connection: close\r\n" ++
+            "Content-Length: 0\r\n\r\n",
+        .{origin},
+    ) catch return;
+    _ = writeAllStream(io, stream, resp);
+}
+
+fn sendMcpResponse(
+    a: std.mem.Allocator,
+    io: std.Io,
+    stream: std.Io.net.Stream,
+    status: u16,
+    body: []const u8,
+    cors_origin: ?[]const u8,
+    session_id: ?[]const u8,
+) void {
+    var buf = std.Io.Writer.Allocating.init(a);
+    const w = &buf.writer;
+    w.print("HTTP/1.1 {d} {s}\r\n", .{ status, statusText(status) }) catch return;
+    w.writeAll("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n") catch return;
+    if (cors_origin) |orig| {
+        w.print("Access-Control-Allow-Origin: {s}\r\nAccess-Control-Expose-Headers: Mcp-Session-Id\r\nAccess-Control-Allow-Private-Network: true\r\nVary: Origin\r\n", .{orig}) catch return;
+    }
+    if (session_id) |sid| {
+        if (sid.len > 0 and std.mem.indexOfAny(u8, sid, "\r\n") == null) {
+            w.print("Mcp-Session-Id: {s}\r\n", .{sid}) catch return;
+        }
+    }
+    if (status != 204 and status != 202) {
+        w.writeAll("Content-Type: application/json\r\n") catch return;
+    }
+    w.print("Content-Length: {d}\r\n\r\n", .{body.len}) catch return;
+    w.writeAll(body) catch return;
+    _ = writeAllStream(io, stream, buf.written());
+}
+
 fn statusText(status: u16) []const u8 {
     return switch (status) {
         200 => "OK",
+        202 => "Accepted",
+        204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         else => "Internal Server Error",
     };
 }
